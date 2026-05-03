@@ -62,11 +62,37 @@ func AuthHandler(ctlr *Controller) mux.MiddlewareFunc {
 	}
 
 	authConfig := ctlr.Config.CopyAuthConfig()
-	if authConfig.IsBearerAuthEnabled() {
-		return bearerAuthHandler(ctlr)
+	regularAuthHandler := authnMiddleware.tryAuthnHandlers(ctlr)
+
+	if !authConfig.IsBearerAuthEnabled() {
+		return regularAuthHandler
 	}
 
-	return authnMiddleware.tryAuthnHandlers(ctlr)
+	bearerHandler := bearerAuthHandler(ctlr)
+
+	return func(next http.Handler) http.Handler {
+		regular := regularAuthHandler(next)
+		bearer := bearerHandler(next)
+
+		return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+			if shouldUseBearerAuth(request) {
+				bearer.ServeHTTP(response, request)
+
+				return
+			}
+
+			regular.ServeHTTP(response, request)
+		})
+	}
+}
+
+func shouldUseBearerAuth(request *http.Request) bool {
+	if hasSessionHeader(request) {
+		return false
+	}
+
+	return request.URL.Path == constants.RoutePrefix ||
+		strings.HasPrefix(request.URL.Path, constants.RoutePrefix+"/")
 }
 
 func (amw *AuthnMiddleware) sessionAuthn(ctlr *Controller, userAc *reqCtx.UserAccessControl,
